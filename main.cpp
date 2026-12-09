@@ -3,6 +3,7 @@
 #include <charconv>
 #include <cstdlib>
 #include <iostream>
+#include <limits>
 #include <string_view>
 
 #ifdef _WIN32
@@ -15,11 +16,62 @@
 namespace {
 struct InputClosed {};
 
+#ifdef _WIN32
+std::string readConsoleLine(HANDLE input) {
+    std::wstring line;
+    wchar_t buffer[256];
+    do {
+        DWORD count = 0;
+        if (!ReadConsoleW(input, buffer, 256, &count, nullptr) || count == 0) {
+            throw InputClosed{};
+        }
+        line.append(buffer, count);
+    } while (line.back() != L'\n');
+
+    line.pop_back();
+    if (!line.empty() && line.back() == L'\r') {
+        line.pop_back();
+    }
+    if (line == L"\x1a") {
+        throw InputClosed{};
+    }
+    if (line.empty()) {
+        return {};
+    }
+    if (line.size() > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        throw std::invalid_argument("Слишком длинная строка.");
+    }
+
+    const auto length = static_cast<int>(line.size());
+    const int size = WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data(), length,
+                                         nullptr, 0, nullptr, nullptr);
+    if (size == 0) {
+        throw std::invalid_argument("Не удалось прочитать символы Unicode.");
+    }
+    std::string utf8(static_cast<std::size_t>(size), '\0');
+    if (WideCharToMultiByte(CP_UTF8, WC_ERR_INVALID_CHARS, line.data(), length,
+                            utf8.data(), size, nullptr, nullptr) == 0) {
+        throw std::invalid_argument("Не удалось прочитать символы Unicode.");
+    }
+    return utf8;
+}
+#endif
+
 std::string readLine(std::string_view prompt) {
-    std::cout << prompt;
+    std::cout << prompt << std::flush;
+#ifdef _WIN32
+    const HANDLE input = GetStdHandle(STD_INPUT_HANDLE);
+    DWORD mode = 0;
+    if (GetConsoleMode(input, &mode) && (mode & ENABLE_LINE_INPUT)) {
+        return readConsoleLine(input);
+    }
+#endif
     std::string line;
     if (!std::getline(std::cin, line)) {
         throw InputClosed{};
+    }
+    if (!line.empty() && line.back() == '\r') {
+        line.pop_back();
     }
     return line;
 }
@@ -180,7 +232,6 @@ void runMenu(Planner& planner) {
 
 int main() {
 #ifdef _WIN32
-    SetConsoleCP(CP_UTF8);
     SetConsoleOutputCP(CP_UTF8);
 #endif
     try {
